@@ -16,6 +16,8 @@ target/
 # Python / editor / local dumps
 __pycache__/
 *.pyc
+build/
+*.egg-info/
 .DS_Store
 Thumbs.db
 afterstuff/

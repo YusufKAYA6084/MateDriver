@@ -1,12 +1,6 @@
 #!/usr/bin/env python3
 """
-matebook-ctl — Hardware Controller CLI for Huawei MateBook 14 2024 (FLMH-XX)
-Interacts with:
-  - huawei_ftsc1000.ko (FTSC1000 / HUAWEI_THP_DRIVER touchscreen GPIO reset & LPSS I2C PM)
-  - sil6250.ko + sil6250d (Silead/Petaic ACPI\\SIL6250 power-button fingerprint reader)
-  - huawei_ntag0001.ko (Touchpad-embedded NXP NTAG I2C Plus @ 0x57)
-  - huawei_wmi (Battery charge thresholds & Fn-Lock)
-  - power-profiles-daemon / acpi_als
+matebook-ctl - Hardware helper CLI for Huawei MateBook 14 2024 (FLMH-XX)
 """
 
 import argparse
@@ -88,10 +82,18 @@ def cmd_status(_args) -> int:
     fn_lock = read_text("/sys/devices/platform/huawei-wmi/fn_lock_state")
     print(f"Huawei WMI   : {'loaded' if Path('/sys/devices/platform/huawei-wmi').exists() else 'missing'} | Fn-Lock: {fn_lock if fn_lock is not None else 'n/a'}")
 
+    prof = "n/a"
     try:
         prof = subprocess.check_output(["powerprofilesctl", "get"], text=True, stderr=subprocess.DEVNULL).strip()
     except Exception:
-        prof = "n/a"
+        try:
+            out = subprocess.check_output(["tuned-adm", "active"], text=True, stderr=subprocess.DEVNULL).strip()
+            if ":" in out:
+                prof = out.split(":", 1)[1].strip() + " (tuned)"
+            elif out:
+                prof = out
+        except Exception:
+            pass
     print(f"Power Profile: {prof}")
 
     inputs = read_text("/proc/bus/input/devices") or ""
@@ -100,7 +102,11 @@ def cmd_status(_args) -> int:
     print(f"Touchpad     : GXTP7863={'OK' if 'GXTP786' in inputs else 'MISSING'}")
 
     sil_ok = Path("/dev/sil6250").exists()
-    print(f"Fingerprint  : SIL6250 {'/dev/sil6250 ready' if sil_ok else 'driver not loaded'}")
+    try:
+        sil_svc = subprocess.check_output(["systemctl", "is-active", "sil6250d.service"], text=True, stderr=subprocess.DEVNULL).strip()
+    except Exception:
+        sil_svc = "inactive"
+    print(f"Fingerprint  : SIL6250 {'/dev/sil6250 ready' if sil_ok else 'driver not loaded'} | sil6250d={sil_svc}")
 
     uid = read_text(NTAG_SYSFS / "uid")
     taps = read_text(NTAG_SYSFS / "field_events")
@@ -109,7 +115,23 @@ def cmd_status(_args) -> int:
     als = glob.glob("/sys/bus/iio/devices/iio:device*/in_illuminance_raw")
     if als:
         print(f"Ambient Light: {read_text(als[0])} raw (ACPI0008)")
+
+    fans = []
+    for fpath in sorted(glob.glob("/sys/class/hwmon/hwmon*/fan1_input")):
+        val = read_text(fpath)
+        if val is not None:
+            fans.append(f"{val} RPM")
+    if fans:
+        print(f"Fans         : {', '.join(fans)}")
     return 0
+
+
+def _try_write_quiet(path: Path, val: str) -> bool:
+    try:
+        path.write_text(f"{val}\n")
+        return True
+    except OSError:
+        return False
 
 
 def cmd_battery(args) -> int:
@@ -122,7 +144,17 @@ def cmd_battery(args) -> int:
         print("Esik degerleri 0 <= baslangic < bitis <= 100 olmali.", file=sys.stderr)
         return 1
     sp, ep = bat / "charge_control_start_threshold", bat / "charge_control_end_threshold"
-    ok = (write_text(ep, str(end)) and write_text(sp, str(start))) or (write_text(sp, str(start)) and write_text(ep, str(end)))
+    cur_start = int(read_text(sp) or "0")
+    # Choose write order so start < end invariant never triggers EINVAL
+    if end <= cur_start:
+        ok = _try_write_quiet(sp, str(start)) and _try_write_quiet(ep, str(end))
+    else:
+        ok = _try_write_quiet(ep, str(end)) and _try_write_quiet(sp, str(start))
+    if not ok:
+        # Fallback: try reverse order and report actual error if both fail
+        ok = (write_text(sp, str(start)) and write_text(ep, str(end))) or (
+            write_text(ep, str(end)) and write_text(sp, str(start))
+        )
     if ok:
         print(f"Pil sarj koruma siniri %{start} - %{end} olarak ayarlandi.")
         return 0
@@ -137,11 +169,27 @@ def cmd_fn_lock(args) -> int:
     return 1
 
 
-def cmd_reset_touch(_args) -> int:
+def cmd_reset_touch(args) -> int:
+    if getattr(args, "full", False):
+        print("hid_multitouch & i2c_hid_acpi tam yeniden yukleniyor...")
+        subprocess.run(["modprobe", "-r", "hid_multitouch"], check=False)
+        subprocess.run(["modprobe", "-r", "i2c_hid_acpi"], check=False)
+        subprocess.run(["sleep", "2"], check=False)
+        subprocess.run(["modprobe", "i2c_hid_acpi"], check=False)
+        subprocess.run(["modprobe", "hid_multitouch"], check=False)
+        print("Tamamlandi.")
+        return 0
+    if getattr(args, "bsen", None) is not None:
+        bsen_path = THP_SYSFS / "bsen_level"
+        if bsen_path.exists():
+            if write_text(bsen_path, str(args.bsen)):
+                print(f"FTSC1000 BSEN={args.bsen} ayarlandi ve donanimsal TPRS reset tetiklendi.")
+                return 0
+            return 1
     rst = THP_SYSFS / "reset_touch"
     if rst.exists():
         if write_text(rst, "1"):
-            print("FTSC1000 donanimsal TPRS/BSEN reset ve I2C yeniden baglama tetiklendi.")
+            print("FTSC1000 donanimsal TPRS/BSEN reset ve 2 asamali I2C yeniden baglama tetiklendi.")
             return 0
         return 1
     print("huawei_ftsc1000 kernel modulu yuklu degil, sysfs uzerinden i2c_hid_acpi deneniyor...", file=sys.stderr)
@@ -193,7 +241,10 @@ def main() -> int:
     p_fn.add_argument("state", choices=["on", "off"])
     p_fn.set_defaults(func=cmd_fn_lock)
 
-    sub.add_parser("reset-touch", help="Trigger hardware GPIO reset & rebind on FTSC1000 touchscreen").set_defaults(func=cmd_reset_touch)
+    p_rst = sub.add_parser("reset-touch", help="Trigger hardware GPIO reset & rebind on FTSC1000 touchscreen")
+    p_rst.add_argument("--bsen", type=int, choices=[0, 1], help="Optional BSEN bus-select GPIO level (0 or 1)")
+    p_rst.add_argument("--full", action="store_true", help="Reload hid_multitouch and i2c_hid_acpi modules completely")
+    p_rst.set_defaults(func=cmd_reset_touch)
     sub.add_parser("nfc-info", help="Show touchpad NFC (NTAG0001) UID and RF tap counter").set_defaults(func=cmd_nfc_info)
 
     p_nfc = sub.add_parser("nfc-write-url", help="Write an NDEF URL onto the touchpad NFC chip")

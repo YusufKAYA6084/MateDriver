@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Huawei MateBook 14 2024 (FLMH-XX) — Complete Fedora Linux Driver Installer
-# Tested target: Fedora 40 / 41 / 42+ (Workstation GNOME & KDE Plasma Spin)
+# Fedora installer for Huawei MateBook 14 2024 (FLMH-XX) drivers
 set -euo pipefail
 
 if [[ $EUID -ne 0 ]]; then
@@ -13,10 +12,7 @@ DKMS_NAME="huawei-flmh-drivers"
 DKMS_VER="1.0.0"
 KVER="$(uname -r)"
 
-echo "=================================================================="
-echo "  Huawei MateBook 14 2024 (FLMH-XX) — Fedora Surucu Kurulumu"
-echo "  Hedef Cekirdek: $KVER"
-echo "=================================================================="
+echo "Huawei MateBook 14 2024 (FLMH-XX) - Fedora driver install (kernel: $KVER)"
 
 echo "[1/7] Fedora bagimliliklari kuruluyor (dnf)..."
 dnf install -y \
@@ -32,7 +28,7 @@ dnf install -y \
   python3 python3-dbus python3-gobject python3-setuptools python3-pyqt6 \
   alsa-sof-firmware thermald mokutil
 
-echo "[2/7] Kernel modulleri DKMS ile derlenip kuruluyor (sil6250, huawei_ftsc1000, huawei_ntag0001)..."
+echo "[2/7] Kernel modulleri DKMS ile derlenip kuruluyor (sil6250, huawei_ftsc1000, huawei_ntag0001, huawei_fn_invert)..."
 dkms remove -m "$DKMS_NAME" -v "$DKMS_VER" --all 2>/dev/null || true
 rm -rf "/usr/src/${DKMS_NAME}-${DKMS_VER}"
 install -dm755 "/usr/src/${DKMS_NAME}-${DKMS_VER}"
@@ -44,10 +40,16 @@ dkms build -m "$DKMS_NAME" -v "$DKMS_VER" -k "$KVER"
 dkms install -m "$DKMS_NAME" -v "$DKMS_VER" -k "$KVER" --force
 
 echo "[3/7] open-fprintd kuruluyor ve stok fprintd servisi maskeleniyor..."
+OF_TMP="$(mktemp -d)"
+cp -a "$REPO_DIR/fingerprint/open-fprintd/." "$OF_TMP/"
+rm -rf "$OF_TMP/build" "$OF_TMP/open_fprintd.egg-info"
 (
-  cd "$REPO_DIR/fingerprint/open-fprintd"
+  cd "$OF_TMP"
   python3 setup.py install --force --prefix=/usr --root=/
 )
+rm -rf "$OF_TMP"
+chmod 755 /usr/lib/open-fprintd/open-fprintd /usr/lib/open-fprintd/suspend.py /usr/lib/open-fprintd/resume.py 2>/dev/null || true
+chmod 644 /usr/share/dbus-1/system.d/net.reactivated.Fprint.conf /usr/share/dbus-1/system-services/net.reactivated.Fprint.service 2>/dev/null || true
 
 cat > /etc/systemd/system/open-fprintd.service << 'EOF'
 [Unit]
@@ -88,20 +90,30 @@ if [[ ! -f /etc/default/sil6250d ]]; then
 # Huawei MateBook 14 2024 (FLMH-XX) SIL6250 Matcher Tuning
 SIL6250_SIFT_THRESHOLD=4
 SIL6250_ENROLL_MAX_NCC=0.92
+SIL6250_QUALITY_MIN=0.45
 EOF
+elif ! grep -q '^SIL6250_QUALITY_MIN=' /etc/default/sil6250d; then
+  echo 'SIL6250_QUALITY_MIN=0.45' >> /etc/default/sil6250d
 fi
 
 cat > /etc/systemd/system/sil6250d.service << 'EOF'
 [Unit]
 Description=Silead SIL6250 Fingerprint Daemon (Huawei MateBook 14 2024)
-After=open-fprintd.service
+After=dbus.socket open-fprintd.service
 Wants=open-fprintd.service
 ConditionPathExists=/dev/sil6250
 
 [Service]
-Type=simple
+Type=dbus
+BusName=io.github.uunicorn.Fprint
+Environment=SIL6250_DEV=/dev/sil6250
 EnvironmentFile=-/etc/default/sil6250d
 ExecStart=/usr/local/bin/sil6250d
+User=root
+Group=root
+UMask=0077
+StateDirectory=open-fprintd/sil6250
+StateDirectoryMode=0700
 Restart=on-failure
 RestartSec=2
 
@@ -132,14 +144,20 @@ echo "[7/7] Moduller ve servisler baslatiliyor..."
 udevadm control --reload
 udevadm trigger
 
+modprobe -r huawei_ftsc1000 huawei_fn_invert 2>/dev/null || true
 modprobe sil6250 || true
 modprobe huawei_ftsc1000 || true
 modprobe huawei_ntag0001 || true
+modprobe huawei_fn_invert || true
 modprobe huawei_wmi || true
 modprobe acpi_als || true
+if [[ -w /sys/devices/platform/huawei-wmi/fn_lock_state ]]; then
+  echo 0 > /sys/devices/platform/huawei-wmi/fn_lock_state 2>/dev/null || true
+fi
 
 systemctl daemon-reload
 systemctl enable --now thermald.service matebook14-ax201-recover.service open-fprintd.service sil6250d.service
+systemctl restart open-fprintd.service sil6250d.service
 
 if command -v mokutil >/dev/null 2>&1 && mokutil --sb-state 2>/dev/null | grep -qi "enabled"; then
   echo ""
@@ -149,9 +167,6 @@ if command -v mokutil >/dev/null 2>&1 && mokutil --sb-state 2>/dev/null | grep -
 fi
 
 echo ""
-echo "=================================================================="
-echo "  Kurulum tamamlandi! Durumu kontrol etmek icin:"
-echo "    matebook-ctl status"
-echo "  Animasyonlu parmak izi kaydi ve canli test icin:"
-echo "    matebook-fingerprint-gui   (veya Fedora Ayarlar -> Kullanicilar)"
-echo "=================================================================="
+echo "Kurulum tamamlandi."
+echo "  Durum kontrolu : matebook-ctl status"
+echo "  Parmak izi     : Ayarlar -> Kullanicilar (veya matebook-fingerprint-gui)"
