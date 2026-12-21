@@ -11,7 +11,15 @@ unsafe impl Send for Engine {}
 impl Engine {
     pub fn open(devpath: &str) -> io::Result<Self> {
         let mut e = sil6250::Engine::open(devpath)?;
-        e.set_key(Some("shiba"))?;
+        // Optional legacy fallback key override; default tries all 4 fallback keys
+        // if cmd 0x27 PSK provisioning is not accepted by the sensor.
+        if let Some(key) = std::env::var_os("SIL6250_LEGACY_KEY") {
+            if let Some(k) = key.to_str() {
+                if let Err(err) = e.set_key(Some(k)) {
+                    tracing::warn!(key = k, error = %err, "invalid SIL6250_LEGACY_KEY; cycling all keys");
+                }
+            }
+        }
         // SIL6250_VERBOSE=1 enables the library's low-level transport tracing
         // (TX/RX dumps, finger polls, checksum mismatches) on stderr, which the
         // service captures into the journal. Diagnostic only; off by default.
@@ -22,7 +30,7 @@ impl Engine {
         //   auto      (default) provision, fall back to legacy if that fails
         //   provision push a fresh random key to the sensor before each handshake
         //   replay    push the key blob captured from the Windows driver
-        //   legacy    no provisioning; firmware fallback key ("shiba") only
+        //   legacy    no provisioning; try firmware fallback keys
         if let Some(mode) = std::env::var_os("SIL6250_PSK_MODE") {
             match mode.to_str().and_then(|m| m.parse::<PskMode>().ok()) {
                 Some(m) => e.set_psk_mode(m),
@@ -34,7 +42,7 @@ impl Engine {
 
     /// Capture one frame with quality gating.
     ///
-    /// Returns `None` on timeout or after exhausting `max_retry` quality failures.
+    /// Returns `None` on idle timeout (no finger) or capture failure (logged at WARN).
     pub fn capture(
         &mut self,
         finger_ms: u32,
@@ -43,7 +51,14 @@ impl Engine {
     ) -> Option<(Frame, Box<[u8; IMG_SIZE]>)> {
         let mut raw = Box::new([0u8; IMG_SIZE]);
         for attempt in 0..=max_retry {
-            let arr = self.0.capture_frame(finger_ms).ok()?;
+            let arr = match self.0.capture_frame(finger_ms) {
+                Ok(a) => a,
+                Err(e) if e.raw_os_error() == Some(libc::ETIMEDOUT) => return None,
+                Err(e) => {
+                    tracing::warn!(attempt, error = %e, raw_os = ?e.raw_os_error(), "capture_frame failed");
+                    return None;
+                }
+            };
             *raw = arr;
             let frame = Frame::from_raw(&raw);
             let q = frame.quality();

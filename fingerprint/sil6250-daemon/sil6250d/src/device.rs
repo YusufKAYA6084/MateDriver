@@ -17,8 +17,16 @@ const MAX_SHIFT: i32 = 14;
 const MIN_OVERLAP: i32 = 1200;
 const DEFAULT_ENROLL_MAX_NCC: f32 = 0.92;
 const ENROLL_MAX_REDUNDANT: u32 = ENROLL_STAGES * 5;
-const QUALITY_MIN: f32 = 0.50;
+const DEFAULT_QUALITY_MIN: f32 = 0.45;
 const DEFAULT_SIFT_THRESHOLD: i32 = 4;
+
+fn quality_min() -> f32 {
+    std::env::var("SIL6250_QUALITY_MIN")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+        .filter(|v| (0.10..=0.95).contains(v))
+        .unwrap_or(DEFAULT_QUALITY_MIN)
+}
 
 fn enroll_max_ncc() -> f32 {
     std::env::var("SIL6250_ENROLL_MAX_NCC")
@@ -334,8 +342,10 @@ fn enroll_blocking(
     operation: &Operation,
     emitter: SignalEmitter<'_>,
 ) -> anyhow::Result<()> {
+    tracing::info!(username, finger_name, stages = ENROLL_STAGES, "enroll started");
     let mut engine = Engine::open(devpath)?;
     let rt = tokio::runtime::Handle::current();
+    let qmin = quality_min();
 
     let mut kept_features: Vec<Features> = Vec::new();
     let mut kept_frames: Vec<Frame> = Vec::new();
@@ -363,8 +373,8 @@ fn enroll_blocking(
             anyhow::bail!("cancelled");
         }
         let q = frame.quality();
-        if q < QUALITY_MIN {
-            tracing::debug!(q, quality_min = QUALITY_MIN, "enroll: poor scan, retry");
+        if q < qmin {
+            tracing::info!(got, q, quality_min = qmin, "enroll: poor scan, retry");
             let em = emitter.clone();
             rt.block_on(async move {
                 if let Some(_current) = operation.lock_current().await {
@@ -385,7 +395,7 @@ fn enroll_blocking(
             .any(|kept| frame.ncc_vs(kept, MAX_SHIFT, MIN_OVERLAP) > max_ncc);
 
         if too_similar {
-            tracing::info!(got, max_ncc, "enroll: duplicate angle, prompting slight shift");
+            tracing::info!(got, q, max_ncc, "enroll: duplicate angle, prompting slight shift");
             let em = emitter.clone();
             rt.block_on(async move {
                 if let Some(_current) = operation.lock_current().await {
@@ -400,6 +410,7 @@ fn enroll_blocking(
             kept_features.push(Features::extract(&frame));
             kept_frames.push(frame);
             got += 1;
+            tracing::info!(got, stages = ENROLL_STAGES, q, "enroll: stage passed");
             let em = emitter.clone();
             rt.block_on(async move {
                 if let Some(_current) = operation.lock_current().await {
@@ -451,8 +462,10 @@ fn verify_blocking(
         anyhow::bail!("no enrolled data for {username}/{finger_name}");
     }
 
+    tracing::info!(username, finger_name, gallery = gallery.len(), "verify started");
     let mut engine = Engine::open(devpath)?;
     let rt = tokio::runtime::Handle::current();
+    let qmin = quality_min();
 
     // Canonical press-sensor loop: one finger presentation per round. A poor or
     // unusable scan is reported as a non-terminal "verify-retry-scan" so the user
@@ -477,8 +490,8 @@ fn verify_blocking(
             anyhow::bail!("cancelled");
         }
         let q = frame.quality();
-        if q < QUALITY_MIN {
-            tracing::debug!(q, quality_min = QUALITY_MIN, "verify: poor scan, retry");
+        if q < qmin {
+            tracing::info!(q, quality_min = qmin, "verify: poor scan, retry");
             let em = emitter.clone();
             rt.block_on(async move {
                 if let Some(_current) = operation.lock_current().await {

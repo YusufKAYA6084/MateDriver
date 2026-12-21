@@ -36,10 +36,10 @@ class Device(dbus.service.Object):
         Device.cnt += 1
         self.bus = bus_name.get_bus()
         self.target_props = dbus.Dictionary({ 
-                'name':  'DBus driver', 
-                'num-enroll-stages': 5,
-                'scan-type': 'press'
-            })
+                'name':  dbus.String('DBus driver'), 
+                'num-enroll-stages': dbus.Int32(15),
+                'scan-type': dbus.String('press')
+            }, signature='sv')
         self.owner_watcher = None
         self.claimed_by = None
         self.claim_sender = None
@@ -89,6 +89,19 @@ class Device(dbus.service.Object):
         # Postpone processing till RegisterDeivce method is finished.
 
         def process_offline():
+            try:
+                if self.target is not None:
+                    props_iface = dbus.Interface(self.target, dbus.PROPERTIES_IFACE)
+                    remote_props = props_iface.GetAll('io.github.uunicorn.Fprint.Device')
+                    if 'name' in remote_props:
+                        self.target_props['name'] = dbus.String(str(remote_props['name']))
+                    if 'num-enroll-stages' in remote_props:
+                        self.target_props['num-enroll-stages'] = dbus.Int32(int(remote_props['num-enroll-stages']))
+                    if 'scan-type' in remote_props:
+                        self.target_props['scan-type'] = dbus.String(str(remote_props['scan-type']))
+                    logging.debug('Loaded backend props: %s' % repr(self.target_props))
+            except Exception as e:
+                logging.debug('Failed to fetch backend props: %s' % repr(e))
             if not self.suspended:
                 self.call_cbs()
 

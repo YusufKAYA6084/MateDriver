@@ -1,11 +1,6 @@
 #!/usr/bin/env python3
 """
-Huawei MateBook 14 2024 — Animated 60 FPS Touch ID-Style Fingerprint GUI (SIL6250)
-Talks directly to open-fprintd over D-Bus (zero buffering) with:
-- 15 concentric biometric ridges lighting up cyan -> emerald on every touch
-- Vertical laser scan beam + expanding sonar ripple ring + spring bounce
-- Horizontal shake & warning guidance when duplicate angle or short tap occurs
-- Live verification test + sil6250d SIFT score log viewer
+MateBook 14 (2024) SIL6250 fingerprint enrollment & test GUI (PyQt6 + open-fprintd D-Bus).
 """
 
 import math
@@ -31,7 +26,7 @@ from gi.repository import GLib
 
 
 FINGER_CHOICES = [
-    ("right-index-finger", "Sag Isaret Parmagi (Guc Tusu — Onerilen)"),
+    ("right-index-finger", "Sag Isaret Parmagi (Guc Tusu)"),
     ("right-thumb", "Sag Basparmak"),
     ("right-middle-finger", "Sag Orta Parmak"),
     ("left-index-finger", "Sol Isaret Parmagi"),
@@ -275,9 +270,9 @@ class FprintDbusWorker(QObject):
             self._current_stage += 1
             half = max(1, (self._total_stages * 55) // 100)
             msg = (
-                f"Harika! ({self._current_stage}/{self._total_stages}) — Parmaginin ORTA kismini dokundurup kaldir."
+                f"Alindi ({self._current_stage}/{self._total_stages}). Parmaginin orta kismini dokundurup kaldir."
                 if self._current_stage <= half
-                else f"Cok iyi! ({self._current_stage}/{self._total_stages}) — Simdi KENAR ve UC kisimlarini hafif farkli acilarla dokundur."
+                else f"Alindi ({self._current_stage}/{self._total_stages}). Kenar ve uc kisimlari farkli acilarla dokundur."
             )
             self.touchEvent.emit(self._current_stage, self._total_stages, msg, True, False)
         elif res == "enroll-completed":
@@ -286,19 +281,19 @@ class FprintDbusWorker(QObject):
             self.enrolledListChanged.emit(self._query_enrolled())
             self.touchEvent.emit(
                 self._total_stages, self._total_stages,
-                "Parmak izi kaydi TAMAMLANDI! Simdi 'Test Et' ile dogrulayabilirsin.",
+                "Parmak izi kaydi tamamlandi. 'Test Et' ile dogrulayabilirsin.",
                 True, True,
             )
         elif res == "enroll-finger-not-centered":
             self.touchEvent.emit(
                 self._current_stage, self._total_stages,
-                "Ayni bolge okundu — parmagini hafif farkli bir aciya kaydirip dokundur.",
+                "Ayni bolge okundu, parmagini biraz kaydirip tekrar dokundur.",
                 False, False,
             )
         elif "retry" in res or "short" in res:
             self.touchEvent.emit(
                 self._current_stage, self._total_stages,
-                "Zayif okuma — parmagini tamamen kaldirip yarim saniye duz basili tut.",
+                "Zayif okuma, parmagini kaldirip tekrar bas.",
                 False, False,
             )
         else:
@@ -311,11 +306,11 @@ class FprintDbusWorker(QObject):
         is_done = bool(done)
         self.logLine.emit(f"[VerifyStatus] {res} (done={is_done})")
         if res == "verify-match":
-            self.verifyEvent.emit("ESLESME BASARILI! Giris ekrani, kilit ekrani ve sudo icin hazir.", True, is_done)
+            self.verifyEvent.emit("Eslesme basarili.", True, is_done)
         elif res == "verify-retry-scan":
-            self.verifyEvent.emit("Zayif dokunus, parmagini tekrar dokundur...", False, False)
+            self.verifyEvent.emit("Zayif dokunus, tekrar dene...", False, False)
         elif res == "verify-no-match":
-            self.verifyEvent.emit("Eslesmedi — alttaki sil6250d skor logunu kontrol et veya farkli aciyla dene.", False, is_done)
+            self.verifyEvent.emit("Eslesmedi. Alttaki sil6250d loguna bakabilir veya tekrar deneyebilirsin.", False, is_done)
         else:
             self.verifyEvent.emit(f"Durum: {res}", False, is_done)
         if is_done:
@@ -324,10 +319,27 @@ class FprintDbusWorker(QObject):
     def _release_safe(self):
         if self._claimed and self._dev_iface:
             try:
+                self._dev_iface.EnrollStop()
+            except Exception:
+                pass
+            try:
+                self._dev_iface.VerifyStop()
+            except Exception:
+                pass
+            try:
                 self._dev_iface.Release()
             except Exception:
                 pass
             self._claimed = False
+
+    def shutdown(self):
+        def _do():
+            self._release_safe()
+            if self._loop and self._loop.is_running():
+                self._loop.quit()
+            return False
+        if self._loop:
+            GLib.idle_add(_do)
 
     def start_enroll(self, finger: str):
         def _do():
@@ -359,7 +371,7 @@ class FprintDbusWorker(QObject):
                 self._dev_iface.Claim("")
                 self._claimed = True
                 self._dev_iface.VerifyStart("any")
-                self.verifyEvent.emit("Lazer tarama aktif — kayitli parmagini guc tusuna dokundur...", False, False)
+                self.verifyEvent.emit("Tarama aktif, kayitli parmagini guc tusuna dokundur...", False, False)
             except Exception as exc:
                 self.verifyEvent.emit(f"Hata: {exc}", False, True)
             return False
@@ -388,7 +400,7 @@ class FprintDbusWorker(QObject):
 class FingerprintApp(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MateBook 14 (2024) — Parmak Izi Kurulumu & Test (SIL6250)")
+        self.setWindowTitle("MateBook 14 (2024) - Parmak Izi (SIL6250)")
         self.resize(650, 680)
         self.setStyleSheet("""
             QWidget { background-color: #161920; color: #f1f5f9; font-family: sans-serif; font-size: 13px; }
@@ -404,7 +416,7 @@ class FingerprintApp(QWidget):
         layout.setContentsMargins(26, 24, 26, 24)
         layout.setSpacing(12)
 
-        header = QLabel("MateBook 14 (2024) — SIL6250 Biyometrik Tarayici")
+        header = QLabel("MateBook 14 (2024) - SIL6250 Parmak Izi")
         header.setStyleSheet("font-size: 20px; font-weight: bold; color: #ffffff;")
         layout.addWidget(header)
 
@@ -528,6 +540,10 @@ class FingerprintApp(QWidget):
             self.scanner.trigger_error_shake()
             play_sound("dialog-warning", self.sound_cb.isChecked())
             self._show_logs()
+
+    def closeEvent(self, event):
+        self.worker.shutdown()
+        super().closeEvent(event)
 
     def _show_logs(self):
         try:
