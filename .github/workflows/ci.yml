@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Shell & Python checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run ShellCheck
+        run: |
+          shellcheck -x \
+            install-fedora.sh \
+            uninstall-fedora.sh \
+            scripts/verify-build.sh \
+            tools/matebook14-ax201-recover
+
+      - name: Check Python syntax
+        run: |
+          python3 -m py_compile \
+            tools/matebook-ctl \
+            fingerprint/gui/matebook-fingerprint-gui.py \
+            fingerprint/open-fprintd/setup.py \
+            fingerprint/open-fprintd/openfprintd/*.py \
+            fingerprint/open-fprintd/scripts/*.py
+
+  rust:
+    name: Build & test sil6250d
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
+
+      - name: Build sil6250d (release)
+        working-directory: fingerprint/sil6250-daemon
+        run: cargo build --release --locked -p sil6250d
+
+      - name: Run sil6250d tests
+        working-directory: fingerprint/sil6250-daemon
+        run: cargo test --release --locked -p sil6250d
+
+  release:
+    name: Create GitHub Release
+    needs: [lint, rust]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Package source tarball
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          git archive --format=tar.gz --prefix="MateDriver-${TAG}/" -o "MateDriver-${TAG}.tar.gz" HEAD
+          sha256sum "MateDriver-${TAG}.tar.gz" > "MateDriver-${TAG}.tar.gz.sha256"
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            MateDriver-*.tar.gz
+            MateDriver-*.tar.gz.sha256

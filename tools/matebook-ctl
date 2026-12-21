@@ -7,7 +7,10 @@ import argparse
 import glob
 import subprocess
 import sys
+import time
 from pathlib import Path
+
+VERSION = "1.1.0"
 
 BATTERY_PRESETS = {
     "home": (40, 70),
@@ -58,11 +61,14 @@ def build_ndef_uri(url: str) -> bytes:
             body = url[len(prefix):]
             break
     payload = bytes([code]) + body.encode("utf-8")
+    # 128-byte tag buffer minus TLV header (2B), NDEF header (4B), and terminator (1B) = 121B payload max
+    if len(payload) > 121:
+        raise ValueError(f"URL is too long for NTAG 128-byte buffer ({len(payload)} > 121 payload bytes).")
     ndef_rec = bytes([0xD1, 0x01, len(payload), 0x55]) + payload
     tlv = bytes([0x03, len(ndef_rec)]) + ndef_rec + bytes([0xFE])
     if len(tlv) < 128:
         tlv += b"\x00" * (128 - len(tlv))
-    return tlv[:128]
+    return tlv
 
 
 def cmd_status(_args) -> int:
@@ -80,7 +86,9 @@ def cmd_status(_args) -> int:
         print(f"Battery      : {cap}% ({st}) | Charge Limit: {s_thr}% - {e_thr}%")
 
     fn_lock = read_text("/sys/devices/platform/huawei-wmi/fn_lock_state")
-    print(f"Huawei WMI   : {'loaded' if Path('/sys/devices/platform/huawei-wmi').exists() else 'missing'} | Fn-Lock: {fn_lock if fn_lock is not None else 'n/a'}")
+    fn_inv = read_text("/sys/module/huawei_fn_invert/parameters/enabled")
+    fn_inv_str = f" | fn_invert={fn_inv}" if fn_inv is not None else ""
+    print(f"Huawei WMI   : {'loaded' if Path('/sys/devices/platform/huawei-wmi').exists() else 'missing'} | Fn-Lock: {fn_lock if fn_lock is not None else 'n/a'}{fn_inv_str}")
 
     prof = "n/a"
     try:
@@ -144,7 +152,11 @@ def cmd_battery(args) -> int:
         print("Thresholds must satisfy 0 <= start < end <= 100.", file=sys.stderr)
         return 1
     sp, ep = bat / "charge_control_start_threshold", bat / "charge_control_end_threshold"
-    cur_start = int(read_text(sp) or "0")
+    raw_start = read_text(sp)
+    try:
+        cur_start = int(raw_start) if raw_start is not None else 0
+    except ValueError:
+        cur_start = 0
     # Choose write order so start < end invariant never triggers EINVAL
     if end <= cur_start:
         ok = _try_write_quiet(sp, str(start)) and _try_write_quiet(ep, str(end))
@@ -174,7 +186,7 @@ def cmd_reset_touch(args) -> int:
         print("Fully reloading hid_multitouch & i2c_hid_acpi...")
         subprocess.run(["modprobe", "-r", "hid_multitouch"], check=False)
         subprocess.run(["modprobe", "-r", "i2c_hid_acpi"], check=False)
-        subprocess.run(["sleep", "2"], check=False)
+        time.sleep(2)
         subprocess.run(["modprobe", "i2c_hid_acpi"], check=False)
         subprocess.run(["modprobe", "hid_multitouch"], check=False)
         print("Done.")
@@ -194,9 +206,8 @@ def cmd_reset_touch(args) -> int:
         return 1
     print("huawei_ftsc1000 kernel module is not loaded, falling back to sysfs i2c_hid_acpi rebind...", file=sys.stderr)
     drv = Path("/sys/bus/i2c/drivers/i2c_hid_acpi")
-    write_text(drv / "unbind", "i2c-FTSC1000:00")
-    write_text(drv / "bind", "i2c-FTSC1000:00")
-    return 0
+    ok = write_text(drv / "unbind", "i2c-FTSC1000:00") and write_text(drv / "bind", "i2c-FTSC1000:00")
+    return 0 if ok else 1
 
 
 def cmd_nfc_info(_args) -> int:
@@ -218,7 +229,11 @@ def cmd_nfc_write_url(args) -> int:
     if not ndef_file.exists():
         print(f"{ndef_file} not found (is huawei_ntag0001 loaded?).", file=sys.stderr)
         return 1
-    payload_hex = build_ndef_uri(args.url).hex()
+    try:
+        payload_hex = build_ndef_uri(args.url).hex()
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
     if write_text(ndef_file, payload_hex):
         print(f"Touchpad NFC updated! URL opened on phone tap: {args.url}")
         return 0
@@ -227,6 +242,7 @@ def cmd_nfc_write_url(args) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(prog="matebook-ctl", description="Huawei MateBook 14 2024 Linux Hardware Controller")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("status", help="Show status of all MateBook 14 2024 drivers").set_defaults(func=cmd_status)

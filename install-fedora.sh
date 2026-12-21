@@ -8,8 +8,12 @@ if [[ $EUID -ne 0 ]]; then
 fi
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DKMS_NAME="huawei-flmh-drivers"
-DKMS_VER="1.0.0"
+DKMS_NAME="$(sed -n 's/^PACKAGE_NAME="\(.*\)"$/\1/p' "$REPO_DIR/kernel/dkms.conf")"
+DKMS_VER="$(sed -n 's/^PACKAGE_VERSION="\(.*\)"$/\1/p' "$REPO_DIR/kernel/dkms.conf")"
+if [[ -z "$DKMS_NAME" || -z "$DKMS_VER" ]]; then
+  echo "Failed to read PACKAGE_NAME/PACKAGE_VERSION from kernel/dkms.conf" >&2
+  exit 1
+fi
 KVER="$(uname -r)"
 
 echo "Huawei MateBook 14 2024 (FLMH-XX) - Fedora driver install (kernel: $KVER)"
@@ -29,7 +33,12 @@ dnf install -y \
   alsa-sof-firmware thermald mokutil
 
 echo "[2/7] Building and installing kernel modules via DKMS (sil6250, huawei_ftsc1000, huawei_ntag0001, huawei_fn_invert)..."
-dkms remove -m "$DKMS_NAME" -v "$DKMS_VER" --all 2>/dev/null || true
+# Clean up any previously installed version of this DKMS package before adding the new one
+while read -r old_ver; do
+  [[ -n "$old_ver" ]] || continue
+  dkms remove -m "$DKMS_NAME" -v "$old_ver" --all 2>/dev/null || true
+  rm -rf "/usr/src/${DKMS_NAME}-${old_ver}"
+done < <(dkms status "$DKMS_NAME" 2>/dev/null | sed -n "s/^${DKMS_NAME}[,/][[:space:]]*\([^,:]*\).*/\1/p" | sort -u)
 rm -rf "/usr/src/${DKMS_NAME}-${DKMS_VER}"
 install -dm755 "/usr/src/${DKMS_NAME}-${DKMS_VER}"
 install -m644 "$REPO_DIR/kernel/"*.c "$REPO_DIR/kernel/"*.h "$REPO_DIR/kernel/Makefile" "$REPO_DIR/kernel/dkms.conf" \
@@ -135,7 +144,7 @@ install -Dm644 "$REPO_DIR/fingerprint/gui/matebook-fingerprint.desktop" /usr/sha
 
 echo "[6/7] Restoring Fedora SELinux contexts (restorecon) and enabling PAM fingerprint auth (authselect)..."
 if command -v restorecon >/dev/null 2>&1; then
-  restorecon -Rv /usr/local/bin /usr/lib/open-fprintd /etc/systemd/system /etc/udev/rules.d /usr/share/dbus-1/system.d >/dev/null 2>&1 || true
+  restorecon -Rv /usr/local/bin /usr/lib/open-fprintd /etc/systemd/system /etc/udev/rules.d /usr/share/dbus-1/system.d /usr/share/dbus-1/system-services >/dev/null 2>&1 || true
 fi
 
 authselect enable-feature with-fingerprint >/dev/null 2>&1 || true

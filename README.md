@@ -1,5 +1,8 @@
 # MateBook 14 2024 (FLMH-XX) Fedora Drivers
 
+[![CI](https://github.com/YusufKAYA6084/MateDriver/actions/workflows/ci.yml/badge.svg)](https://github.com/YusufKAYA6084/MateDriver/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/YusufKAYA6084/MateDriver)](https://github.com/YusufKAYA6084/MateDriver/releases)
+
 Linux kernel modules and system configs for the **Huawei MateBook 14 2024 (`FLMH-XX`, Intel Core Ultra 5/7 Meteor Lake)** on Fedora.
 
 Tested on Fedora 45 (GNOME, kernels `7.2.11` and `7.3.9`, BIOS `1.21`). Should also work on Fedora 40+.
