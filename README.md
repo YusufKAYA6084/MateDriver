@@ -21,8 +21,8 @@ Tested on Fedora 45 (GNOME, kernels `7.2.11` and `7.3.9`, BIOS `1.21`). Should a
 Disable Secure Boot in BIOS (`F2`), or enroll the DKMS signing key afterwards (`sudo mokutil --import /var/lib/dkms/mok.pub`).
 
 ```bash
-git clone https://github.com/<your-username>/matebook-14-2024-linux-drivers.git
-cd matebook-14-2024-linux-drivers
+git clone https://github.com/YusufKAYA6084/MateDriver.git
+cd MateDriver
 sudo ./install-fedora.sh
 ```
 
