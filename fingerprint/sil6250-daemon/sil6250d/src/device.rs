@@ -467,6 +467,22 @@ fn verify_blocking(
     let rt = tokio::runtime::Handle::current();
     let qmin = quality_min();
 
+    // pam_fprintd waits for VerifyFingerSelected before sending PAM_TEXT_INFO
+    // ("Place your finger on the fingerprint reader"). GNOME Polkit and the
+    // lock screen rely on that PAM info message to open the unlock dialog and
+    // display the fingerprint hint.
+    let em = emitter.clone();
+    let selected = if finger_name.is_empty() {
+        "any".to_owned()
+    } else {
+        finger_name.to_owned()
+    };
+    rt.block_on(async move {
+        if let Some(_current) = operation.lock_current().await {
+            let _ = DeviceService::verify_finger_selected(&em, &selected).await;
+        }
+    });
+
     // Canonical press-sensor loop: one finger presentation per round. A poor or
     // unusable scan is reported as a non-terminal "verify-retry-scan" so the user
     // simply re-presses with no penalty and no client round-trip; only a

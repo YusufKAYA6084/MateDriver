@@ -56,6 +56,7 @@ sudo matebook-ctl reset-touch --full
 - **Touchscreen (`FTSC1000`)**: In `FLMH-XX` DSDT, `\_SB.PC00.SPI0.STHP._CRS` lists `GpioInt` at index 0, `TPRS` at index 1, `BSEN` at index 2, and `INTH` at index 3. `BSEN=1` selects I2C-HID mode; the panel needs a clean unbind/rebind settle cycle after reset before it starts firing touch IRQs continuously.
 - **Fn-Lock**: `huawei_fn_invert` remaps F1, F2, F4, F5, F6, F7. Keyboard backlight (`F3`) is handled directly in the EC via `Fn+F3`. You can toggle the filter at runtime via `/sys/module/huawei_fn_invert/parameters/enabled`.
 - **Fingerprint tuning**: SIFT match threshold (`SIL6250_SIFT_THRESHOLD=4`), enrollment quality floor (`SIL6250_QUALITY_MIN=0.45`), and duplicate-angle rejection (`SIL6250_ENROLL_MAX_NCC=0.92`) can be adjusted in `/etc/default/sil6250d`.
+- **GNOME 51+ login screen**: On Fedora 45 / GNOME 51, GDM intentionally requires a password on initial boot login so the login keyring (`oo7-daemon`) unlocks cleanly; fingerprint authentication is active on the lock screen (`Super+L` / wake from suspend), Polkit unlock dialogs (e.g. Settings → Users), and `sudo`.
 - **3.5mm headset mic**: Built-in SOF DMICs work, but the analog TRRS headset mic pin on ALC256 (`19e5:32b0`) is not patched yet.
 
 ## Credits
