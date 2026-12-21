@@ -13,7 +13,7 @@ cp -a "$REPO_ROOT/tools" "$STAGE/tools"
 
 find "$STAGE" -type f -exec sed -i 's/\r$//' {} +
 
-KVER="$(ls /usr/lib/modules | sort -V | tail -n 1)"
+KVER="$(find /usr/lib/modules -mindepth 1 -maxdepth 1 -printf '%f\n' | sort -V | tail -n 1)"
 echo "[1/3] Compiling C kernel modules against Linux $KVER..."
 make -C "/usr/lib/modules/$KVER/build" M="$STAGE/kernel" modules
 ls -lh "$STAGE/kernel/"*.ko

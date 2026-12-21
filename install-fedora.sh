@@ -82,9 +82,9 @@ BUILD_TMP="$(mktemp -d)"
 cp -a "$REPO_DIR/fingerprint/sil6250-daemon/." "$BUILD_TMP/"
 if [[ -n "${SUDO_USER:-}" ]]; then
   chown -R "$SUDO_USER:$SUDO_USER" "$BUILD_TMP"
-  sudo -u "$SUDO_USER" bash -c "cd '$BUILD_TMP' && cargo build --release -p sil6250d"
+  sudo -u "$SUDO_USER" cargo build --release --manifest-path "$BUILD_TMP/Cargo.toml" -p sil6250d
 else
-  (cd "$BUILD_TMP" && cargo build --release -p sil6250d)
+  cargo build --release --manifest-path "$BUILD_TMP/Cargo.toml" -p sil6250d
 fi
 
 install -Dm755 "$BUILD_TMP/target/release/sil6250d" /usr/local/bin/sil6250d

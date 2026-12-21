@@ -8,6 +8,8 @@ PCI_DEV="/sys/bus/pci/devices/0000:00:14.3"
 
 echo "[matebook14] iwlwifi not bound to 0000:00:14.3, performing PCI FLR reset & reload..."
 modprobe -r iwlmvm iwlwifi 2>/dev/null || true
-[[ -w "$PCI_DEV/reset" ]] && echo 1 > "$PCI_DEV/reset" || true
+if [[ -w "$PCI_DEV/reset" ]]; then
+  echo 1 > "$PCI_DEV/reset" || true
+fi
 sleep 1
 modprobe iwlwifi
