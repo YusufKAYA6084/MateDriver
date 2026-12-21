@@ -6,16 +6,26 @@
  * Huawei MateBook 14 2024 (FLMH-XX) systems to control the FocalTech FTSC1000 (2808:5662)
  * touchscreen's physical reset (TPRS, GpioIo[0]) and bus-select (BSEN, GpioIo[1]) GPIOs.
  *
- * Note: Huawei's ACPI _HID "HUAWEI_THP_DRIVER" is 17 characters, exceeding the kernel's
- * 15-char struct acpi_device_id limit (ACPI_ID_LEN = 16), so standard acpi_match_table
- * truncates and cannot match it. Matching via DMI + bus_find_device_by_name(&spi_bus_type)
- * avoids the ACPI_ID_LEN truncation bug completely.
+ * Note:
+ *   1. Huawei's ACPI _HID "HUAWEI_THP_DRIVER" is 17 characters, exceeding the kernel's
+ *      15-char struct acpi_device_id limit (ACPI_ID_LEN = 16), so standard acpi_match_table
+ *      truncates and cannot match it. Matching via DMI + bus_find_device_by_name(&spi_bus_type)
+ *      avoids the ACPI_ID_LEN truncation bug completely.
+ *   2. In FLMH-XX DSDT, \_SB.PC00.SPI0.STHP._CRS orders its 4 GPIO resources as:
+ *        index 0: GpioInt INTL (0x00141006)
+ *        index 1: GpioIo  TPRS (0x0014088b) - hardware reset
+ *        index 2: GpioIo  BSEN (0x00141011) - bus select (SPI-THP vs I2C-HID)
+ *        index 3: GpioInt INTH (0x00141092)
+ *      We discover the exact GpioIo indices dynamically from ACPI _CRS so we never
+ *      accidentally request a GpioInt or swap TPRS and BSEN.
  *
  * Exposes:
  *   /sys/kernel/huawei_flmh/reset_touch  (write 1 to trigger hardware GPIO reset + I2C rebind)
+ *   /sys/kernel/huawei_flmh/bsen_level   (read/write 0 or 1 to set BSEN bus-select GPIO level)
  *   /sys/kernel/huawei_flmh/status       (read GPIO & FTSC1000 binding state)
  */
 
+#include <linux/acpi.h>
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/dmi.h>
@@ -39,7 +49,7 @@
 
 static int bsen_level = 1;
 module_param(bsen_level, int, 0644);
-MODULE_PARM_DESC(bsen_level, "BSEN GPIO level for I2C-HID mode (default: 1, per DSDT _INI)");
+MODULE_PARM_DESC(bsen_level, "BSEN GPIO level for I2C-HID mode (0 or 1, default: 1)");
 
 static bool pulse_hw_reset = true;
 module_param(pulse_hw_reset, bool, 0644);
@@ -53,6 +63,9 @@ struct huawei_flmh_ctx {
 	struct device *thp_dev;
 	struct gpio_desc *gpio_tprs;
 	struct gpio_desc *gpio_bsen;
+	int tprs_crs_idx;
+	int bsen_crs_idx;
+	int bsen_init_val;
 	struct delayed_work recover_work;
 	struct notifier_block pm_nb;
 	struct kobject *kobj;
@@ -73,6 +86,56 @@ static const struct dmi_system_id huawei_flmh_dmi_table[] = {
 	{ }
 };
 MODULE_DEVICE_TABLE(dmi, huawei_flmh_dmi_table);
+
+struct thp_crs_state {
+	int gpio_seen;
+	int io_seen;
+	int io_idx[2];
+};
+
+static int thp_crs_cb(struct acpi_resource *ares, void *context)
+{
+	struct thp_crs_state *st = context;
+
+	if (!ares || ares->type != ACPI_RESOURCE_TYPE_GPIO)
+		return 0;
+
+	if (ares->data.gpio.connection_type == ACPI_RESOURCE_GPIO_TYPE_IO) {
+		if (st->io_seen < 2)
+			st->io_idx[st->io_seen++] = st->gpio_seen;
+	}
+	st->gpio_seen++;
+	return 0;
+}
+
+static void huawei_discover_thp_gpio_indices(struct huawei_flmh_ctx *ctx)
+{
+	struct acpi_device *adev = ACPI_COMPANION(ctx->thp_dev);
+	struct thp_crs_state st = {
+		.io_idx = { -1, -1 },
+	};
+	LIST_HEAD(res_list);
+	int rc;
+
+	/* Fallback to FLMH-XX DSDT layout: 0=INTL, 1=TPRS, 2=BSEN, 3=INTH */
+	ctx->tprs_crs_idx = 1;
+	ctx->bsen_crs_idx = 2;
+
+	if (!adev)
+		return;
+
+	rc = acpi_dev_get_resources(adev, &res_list, thp_crs_cb, &st);
+	acpi_dev_free_resource_list(&res_list);
+	if (rc >= 0 && st.io_seen >= 2) {
+		ctx->tprs_crs_idx = st.io_idx[0];
+		ctx->bsen_crs_idx = st.io_idx[1];
+		pr_info(DRV_NAME ": STHP _CRS resolved GpioIo indices: TPRS=%d, BSEN=%d (total gpios=%d)\n",
+			ctx->tprs_crs_idx, ctx->bsen_crs_idx, st.gpio_seen);
+	} else {
+		pr_warn(DRV_NAME ": STHP _CRS scan rc=%d io_seen=%d, using fallback indices TPRS=%d BSEN=%d\n",
+			rc, st.io_seen, ctx->tprs_crs_idx, ctx->bsen_crs_idx);
+	}
+}
 
 static void huawei_lock_pci_i2c_pm(unsigned short dev_id)
 {
@@ -96,21 +159,40 @@ static void huawei_acquire_thp_gpios(struct huawei_flmh_ctx *ctx)
 {
 	struct gpio_desc *d;
 
-	if (!ctx->thp_dev)
+	if (!ctx->thp_dev) {
 		ctx->thp_dev = bus_find_device_by_name(&spi_bus_type, NULL, THP_SPI_DEV_NAME);
-	if (!ctx->thp_dev)
+		if (ctx->thp_dev)
+			huawei_discover_thp_gpio_indices(ctx);
+	}
+	if (!ctx->thp_dev) {
+		pr_warn(DRV_NAME ": %s not found on spi bus\n", THP_SPI_DEV_NAME);
 		return;
+	}
 
 	if (!ctx->gpio_tprs) {
-		d = gpiod_get_index_optional(ctx->thp_dev, NULL, 0, GPIOD_OUT_HIGH);
-		if (!IS_ERR(d))
+		d = gpiod_get_index(ctx->thp_dev, NULL, ctx->tprs_crs_idx, GPIOD_OUT_HIGH);
+		if (IS_ERR(d)) {
+			pr_warn(DRV_NAME ": failed to acquire TPRS GPIO (idx %d): %ld\n",
+				ctx->tprs_crs_idx, PTR_ERR(d));
+		} else {
 			ctx->gpio_tprs = d;
+			gpiod_set_consumer_name(d, "flmh-tprs");
+		}
 	}
+
 	if (!ctx->gpio_bsen) {
-		d = gpiod_get_index_optional(ctx->thp_dev, NULL, 1,
-					     bsen_level ? GPIOD_OUT_HIGH : GPIOD_OUT_LOW);
-		if (!IS_ERR(d))
+		d = gpiod_get_index(ctx->thp_dev, NULL, ctx->bsen_crs_idx, GPIOD_ASIS);
+		if (IS_ERR(d)) {
+			pr_warn(DRV_NAME ": failed to acquire BSEN GPIO (idx %d): %ld\n",
+				ctx->bsen_crs_idx, PTR_ERR(d));
+		} else {
+			ctx->bsen_init_val = gpiod_get_value_cansleep(d);
+			gpiod_direction_output(d, bsen_level ? 1 : 0);
+			gpiod_set_consumer_name(d, "flmh-bsen");
 			ctx->gpio_bsen = d;
+			pr_info(DRV_NAME ": acquired BSEN GPIO (idx %d, initial=%d -> set=%d)\n",
+				ctx->bsen_crs_idx, ctx->bsen_init_val, bsen_level ? 1 : 0);
+		}
 	}
 }
 
@@ -134,25 +216,43 @@ static int huawei_ftsc1000_hw_recover(struct huawei_flmh_ctx *ctx, bool force_pu
 		device_release_driver(ftsc_dev);
 	}
 
-	if (ctx->gpio_bsen)
-		gpiod_set_value_cansleep(ctx->gpio_bsen, bsen_level ? 1 : 0);
-
 	if ((pulse_hw_reset || force_pulse) && ctx->gpio_tprs) {
+		/* Hold TPRS low while latching BSEN so FocalTech boots cleanly into I2C-HID */
 		gpiod_set_value_cansleep(ctx->gpio_tprs, 0);
-		msleep(25);
+		msleep(30);
+		if (ctx->gpio_bsen)
+			gpiod_set_value_cansleep(ctx->gpio_bsen, bsen_level ? 1 : 0);
+		msleep(15);
 		gpiod_set_value_cansleep(ctx->gpio_tprs, 1);
-		msleep(180);
+		msleep(500);
 	} else {
-		msleep(120);
+		if (ctx->gpio_bsen)
+			gpiod_set_value_cansleep(ctx->gpio_bsen, bsen_level ? 1 : 0);
+		msleep(200);
 	}
 
 	if (!ftsc_dev)
 		ftsc_dev = bus_find_device_by_name(&i2c_bus_type, NULL, FTSC_I2C_DEV_NAME);
 
 	if (ftsc_dev) {
+		/*
+		 * FocalTech FTSC1000 (2808:5662) on FLMH-XX requires a two-stage
+		 * i2c_hid bind cycle after hardware reset: the first bind wakes the
+		 * panel's I2C-HID controller, then a clean unbind -> 1.8s settle ->
+		 * rebind (without pulsing TPRS again) enables continuous touch IRQs.
+		 */
 		ret = device_attach(ftsc_dev);
-		pr_info(DRV_NAME ": FTSC1000 touchscreen recovered & attached (ret=%d, resets=%u)\n",
-			ret, ++ctx->reset_count);
+		if (ret >= 0) {
+			msleep(400);
+			device_release_driver(ftsc_dev);
+			msleep(1800);
+			ret = device_attach(ftsc_dev);
+		}
+		pr_info(DRV_NAME ": FTSC1000 recovered & attached (ret=%d, tprs=%d, bsen=%d, resets=%u)\n",
+			ret,
+			ctx->gpio_tprs ? gpiod_get_value_cansleep(ctx->gpio_tprs) : -1,
+			ctx->gpio_bsen ? gpiod_get_value_cansleep(ctx->gpio_bsen) : -1,
+			++ctx->reset_count);
 		put_device(ftsc_dev);
 	} else {
 		pr_warn(DRV_NAME ": %s not found on i2c bus\n", FTSC_I2C_DEV_NAME);
@@ -199,6 +299,25 @@ static ssize_t reset_touch_store(struct kobject *kobj, struct kobj_attribute *at
 	return count;
 }
 
+static ssize_t bsen_level_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", bsen_level ? 1 : 0);
+}
+
+static ssize_t bsen_level_store(struct kobject *kobj, struct kobj_attribute *attr,
+				const char *buf, size_t count)
+{
+	bool val;
+	int ret = kstrtobool(buf, &val);
+
+	if (ret)
+		return ret;
+	bsen_level = val ? 1 : 0;
+	if (g_ctx)
+		huawei_ftsc1000_hw_recover(g_ctx, true);
+	return count;
+}
+
 static ssize_t status_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
 {
 	struct device *ftsc_dev;
@@ -214,20 +333,25 @@ static ssize_t status_show(struct kobject *kobj, struct kobj_attribute *attr, ch
 	}
 
 	return sysfs_emit(buf,
-			  "ftsc1000_bound=%d\nthp_spi_found=%d\ntprs_gpio=%d\nbsen_gpio=%d\nbsen_level=%d\nreset_count=%u\n",
+			  "ftsc1000_bound=%d\nthp_spi_found=%d\ntprs_idx=%d\nbsen_idx=%d\ntprs_gpio=%d\nbsen_gpio=%d\nbsen_init=%d\nbsen_level=%d\nreset_count=%u\n",
 			  bound ? 1 : 0,
 			  g_ctx->thp_dev ? 1 : 0,
+			  g_ctx->tprs_crs_idx,
+			  g_ctx->bsen_crs_idx,
 			  g_ctx->gpio_tprs ? gpiod_get_value_cansleep(g_ctx->gpio_tprs) : -1,
 			  g_ctx->gpio_bsen ? gpiod_get_value_cansleep(g_ctx->gpio_bsen) : -1,
-			  bsen_level,
+			  g_ctx->bsen_init_val,
+			  bsen_level ? 1 : 0,
 			  g_ctx->reset_count);
 }
 
 static struct kobj_attribute reset_touch_attr = __ATTR_WO(reset_touch);
+static struct kobj_attribute bsen_level_attr = __ATTR_RW(bsen_level);
 static struct kobj_attribute status_attr = __ATTR_RO(status);
 
 static struct attribute *huawei_flmh_attrs[] = {
 	&reset_touch_attr.attr,
+	&bsen_level_attr.attr,
 	&status_attr.attr,
 	NULL,
 };
@@ -247,6 +371,9 @@ static int __init huawei_ftsc1000_init(void)
 	if (!g_ctx)
 		return -ENOMEM;
 
+	g_ctx->tprs_crs_idx = -1;
+	g_ctx->bsen_crs_idx = -1;
+	g_ctx->bsen_init_val = -1;
 	mutex_init(&g_ctx->lock);
 	INIT_DELAYED_WORK(&g_ctx->recover_work, huawei_recover_work_fn);
 
