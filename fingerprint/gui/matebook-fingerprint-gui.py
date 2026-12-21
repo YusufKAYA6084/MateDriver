@@ -26,11 +26,11 @@ from gi.repository import GLib
 
 
 FINGER_CHOICES = [
-    ("right-index-finger", "Sag Isaret Parmagi (Guc Tusu)"),
-    ("right-thumb", "Sag Basparmak"),
-    ("right-middle-finger", "Sag Orta Parmak"),
-    ("left-index-finger", "Sol Isaret Parmagi"),
-    ("left-thumb", "Sol Basparmak"),
+    ("right-index-finger", "Right Index Finger (Power Button)"),
+    ("right-thumb", "Right Thumb"),
+    ("right-middle-finger", "Right Middle Finger"),
+    ("left-index-finger", "Left Index Finger"),
+    ("left-thumb", "Left Thumb"),
 ]
 
 
@@ -254,10 +254,10 @@ class FprintDbusWorker(QObject):
 
             enrolled = self._query_enrolled()
             self.readyChanged.emit(True, self._total_stages, name, enrolled)
-            self.logLine.emit(f"[D-Bus] {name} hazir (asama={self._total_stages}, kayitli={len(enrolled)})")
+            self.logLine.emit(f"[D-Bus] {name} ready (stages={self._total_stages}, enrolled={len(enrolled)})")
         except Exception as exc:
-            self.readyChanged.emit(False, 15, f"Baglanti hatasi: {exc}", [])
-            self.logLine.emit(f"[HATA] open-fprintd/sil6250d erisilemedi: {exc}")
+            self.readyChanged.emit(False, 15, f"Connection error: {exc}", [])
+            self.logLine.emit(f"[ERROR] Failed to connect to open-fprintd/sil6250d: {exc}")
             return
         self._loop.run()
 
@@ -270,9 +270,9 @@ class FprintDbusWorker(QObject):
             self._current_stage += 1
             half = max(1, (self._total_stages * 55) // 100)
             msg = (
-                f"Alindi ({self._current_stage}/{self._total_stages}). Parmaginin orta kismini dokundurup kaldir."
+                f"Captured ({self._current_stage}/{self._total_stages}). Lift and place the center of your finger."
                 if self._current_stage <= half
-                else f"Alindi ({self._current_stage}/{self._total_stages}). Kenar ve uc kisimlari farkli acilarla dokundur."
+                else f"Captured ({self._current_stage}/{self._total_stages}). Now touch the edges and tip at slightly different angles."
             )
             self.touchEvent.emit(self._current_stage, self._total_stages, msg, True, False)
         elif res == "enroll-completed":
@@ -281,23 +281,23 @@ class FprintDbusWorker(QObject):
             self.enrolledListChanged.emit(self._query_enrolled())
             self.touchEvent.emit(
                 self._total_stages, self._total_stages,
-                "Parmak izi kaydi tamamlandi. 'Test Et' ile dogrulayabilirsin.",
+                "Fingerprint enrollment complete. Click 'Verify' to test.",
                 True, True,
             )
         elif res == "enroll-finger-not-centered":
             self.touchEvent.emit(
                 self._current_stage, self._total_stages,
-                "Ayni bolge okundu, parmagini biraz kaydirip tekrar dokundur.",
+                "Same area scanned — shift your finger slightly and touch again.",
                 False, False,
             )
         elif "retry" in res or "short" in res:
             self.touchEvent.emit(
                 self._current_stage, self._total_stages,
-                "Zayif okuma, parmagini kaldirip tekrar bas.",
+                "Weak scan — lift your finger and press firmly again.",
                 False, False,
             )
         else:
-            self.touchEvent.emit(self._current_stage, self._total_stages, f"Durum: {res}", False, is_done)
+            self.touchEvent.emit(self._current_stage, self._total_stages, f"Status: {res}", False, is_done)
             if is_done:
                 self._release_safe()
 
@@ -306,13 +306,13 @@ class FprintDbusWorker(QObject):
         is_done = bool(done)
         self.logLine.emit(f"[VerifyStatus] {res} (done={is_done})")
         if res == "verify-match":
-            self.verifyEvent.emit("Eslesme basarili.", True, is_done)
+            self.verifyEvent.emit("Match succeeded.", True, is_done)
         elif res == "verify-retry-scan":
-            self.verifyEvent.emit("Zayif dokunus, tekrar dene...", False, False)
+            self.verifyEvent.emit("Weak touch, please try again...", False, False)
         elif res == "verify-no-match":
-            self.verifyEvent.emit("Eslesmedi. Alttaki sil6250d loguna bakabilir veya tekrar deneyebilirsin.", False, is_done)
+            self.verifyEvent.emit("No match. Check the sil6250d log below or try again.", False, is_done)
         else:
-            self.verifyEvent.emit(f"Durum: {res}", False, is_done)
+            self.verifyEvent.emit(f"Status: {res}", False, is_done)
         if is_done:
             self._release_safe()
 
@@ -353,11 +353,11 @@ class FprintDbusWorker(QObject):
                 self._dev_iface.EnrollStart(finger)
                 self.touchEvent.emit(
                     0, self._total_stages,
-                    f"1. Asama (Merkez): Parmaginin orta kismini guc tusuna dokundurup kaldir (0/{self._total_stages}).",
+                    f"Phase 1 (Center): Place and lift the center of your finger on the power button (0/{self._total_stages}).",
                     True, False,
                 )
             except Exception as exc:
-                self.touchEvent.emit(0, self._total_stages, f"Hata: {exc}", False, False)
+                self.touchEvent.emit(0, self._total_stages, f"Error: {exc}", False, False)
             return False
         if self._loop:
             GLib.idle_add(_do)
@@ -371,9 +371,9 @@ class FprintDbusWorker(QObject):
                 self._dev_iface.Claim("")
                 self._claimed = True
                 self._dev_iface.VerifyStart("any")
-                self.verifyEvent.emit("Tarama aktif, kayitli parmagini guc tusuna dokundur...", False, False)
+                self.verifyEvent.emit("Scanning active — place your enrolled finger on the power button...", False, False)
             except Exception as exc:
-                self.verifyEvent.emit(f"Hata: {exc}", False, True)
+                self.verifyEvent.emit(f"Error: {exc}", False, True)
             return False
         if self._loop:
             GLib.idle_add(_do)
@@ -389,9 +389,9 @@ class FprintDbusWorker(QObject):
                 self._dev_iface.DeleteEnrolledFingers2()
                 self._release_safe()
                 self.enrolledListChanged.emit(self._query_enrolled())
-                self.touchEvent.emit(0, self._total_stages, "Kayitli parmak izleri silindi.", True, False)
+                self.touchEvent.emit(0, self._total_stages, "Enrolled fingerprints deleted.", True, False)
             except Exception as exc:
-                self.logLine.emit(f"[HATA] {exc}")
+                self.logLine.emit(f"[ERROR] {exc}")
             return False
         if self._loop:
             GLib.idle_add(_do)
@@ -400,7 +400,7 @@ class FprintDbusWorker(QObject):
 class FingerprintApp(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MateBook 14 (2024) - Parmak Izi (SIL6250)")
+        self.setWindowTitle("MateBook 14 (2024) - Fingerprint Setup (SIL6250)")
         self.resize(650, 680)
         self.setStyleSheet("""
             QWidget { background-color: #161920; color: #f1f5f9; font-family: sans-serif; font-size: 13px; }
@@ -416,21 +416,21 @@ class FingerprintApp(QWidget):
         layout.setContentsMargins(26, 24, 26, 24)
         layout.setSpacing(12)
 
-        header = QLabel("MateBook 14 (2024) - SIL6250 Parmak Izi")
+        header = QLabel("MateBook 14 (2024) - SIL6250 Fingerprint")
         header.setStyleSheet("font-size: 20px; font-weight: bold; color: #ffffff;")
         layout.addWidget(header)
 
-        self.dev_label = QLabel("Sensor baglaniyor...")
+        self.dev_label = QLabel("Connecting to sensor...")
         self.dev_label.setStyleSheet("color: #94a3b8; font-size: 12px;")
         layout.addWidget(self.dev_label)
 
         top_opts = QHBoxLayout()
-        top_opts.addWidget(QLabel("Parmak:"))
+        top_opts.addWidget(QLabel("Finger:"))
         self.finger_combo = QComboBox()
         for fid, flabel in FINGER_CHOICES:
             self.finger_combo.addItem(flabel, fid)
         top_opts.addWidget(self.finger_combo, 1)
-        self.sound_cb = QCheckBox("Sesli Geri Bildirim")
+        self.sound_cb = QCheckBox("Audio Feedback")
         self.sound_cb.setChecked(True)
         top_opts.addWidget(self.sound_cb)
         layout.addLayout(top_opts)
@@ -451,7 +451,7 @@ class FingerprintApp(QWidget):
         self.progress.setRange(0, 15)
         layout.addWidget(self.progress)
 
-        self.status_label = QLabel("Baslatmak icin 'Parmak Izi Kaydet' butonuna tikla.")
+        self.status_label = QLabel("Click 'Enroll Fingerprint' to begin.")
         self.status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.status_label.setWordWrap(True)
         self.status_label.setStyleSheet("font-size: 14px; color: #e2e8f0; padding: 6px;")
@@ -463,10 +463,10 @@ class FingerprintApp(QWidget):
         layout.addWidget(self.enrolled_label)
 
         btn_row = QHBoxLayout()
-        self.btn_enroll = QPushButton("Parmak Izi Kaydet")
-        self.btn_verify = QPushButton("Test Et (Dogrula)")
-        self.btn_delete = QPushButton("Kayitlari Sil")
-        self.btn_diag = QPushButton("Skor Logu (sil6250d)")
+        self.btn_enroll = QPushButton("Enroll Fingerprint")
+        self.btn_verify = QPushButton("Verify (Test)")
+        self.btn_delete = QPushButton("Delete Enrolled")
+        self.btn_diag = QPushButton("Daemon Logs (sil6250d)")
         for b in (self.btn_enroll, self.btn_verify, self.btn_delete, self.btn_diag):
             btn_row.addWidget(b)
         layout.addLayout(btn_row)
@@ -489,13 +489,13 @@ class FingerprintApp(QWidget):
         self.btn_diag.clicked.connect(self._show_logs)
 
     def _update_enrolled(self, fingers: list):
-        self.enrolled_label.setText("Kayitli parmaklar: " + (", ".join(fingers) if fingers else "yok"))
+        self.enrolled_label.setText("Enrolled fingers: " + (", ".join(fingers) if fingers else "none"))
 
     def _on_ready(self, ok: bool, stages: int, name: str, enrolled: list):
         self.progress.setRange(0, stages)
         self.stage_counter.setText(f"0 / {stages}")
         self.scanner.set_state(0, stages, "idle")
-        self.dev_label.setText(f"Aygıt: {name} • {stages} asamali kademeli biyometrik tarama")
+        self.dev_label.setText(f"Device: {name} • {stages}-stage biometric enrollment")
         self._update_enrolled(enrolled)
         self.btn_enroll.setEnabled(ok)
         self.btn_verify.setEnabled(ok)
@@ -505,7 +505,7 @@ class FingerprintApp(QWidget):
         self.progress.setValue(stage)
         self.status_label.setText(msg)
         if completed:
-            self.stage_counter.setText(f"{total} / {total} • TAMAMLANDI")
+            self.stage_counter.setText(f"{total} / {total} • COMPLETED")
             self.stage_counter.setStyleSheet("font-size: 18px; font-weight: bold; color: #22c55e;")
             self.scanner.set_state(total, total, "completed")
             self.scanner.trigger_touch_pulse(completed=True)
@@ -524,17 +524,17 @@ class FingerprintApp(QWidget):
     def _on_verify(self, msg: str, matched: bool, done: bool):
         self.status_label.setText(msg)
         if not done:
-            self.stage_counter.setText("TARANIYOR...")
+            self.stage_counter.setText("SCANNING...")
             self.scanner.set_state(0, self.scanner.total_stages, "verifying")
         elif matched:
-            self.stage_counter.setText("DOGRULANDI")
+            self.stage_counter.setText("VERIFIED")
             self.stage_counter.setStyleSheet("font-size: 18px; font-weight: bold; color: #22c55e;")
             self.scanner.set_state(self.scanner.total_stages, self.scanner.total_stages, "match")
             self.scanner.trigger_touch_pulse(completed=True)
             play_sound("complete", self.sound_cb.isChecked())
             self._show_logs()
         else:
-            self.stage_counter.setText("ESLESMEDI")
+            self.stage_counter.setText("NO MATCH")
             self.stage_counter.setStyleSheet("font-size: 18px; font-weight: bold; color: #ef4444;")
             self.scanner.set_state(0, self.scanner.total_stages, "error")
             self.scanner.trigger_error_shake()

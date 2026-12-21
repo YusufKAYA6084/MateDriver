@@ -1,8 +1,6 @@
 [Desktop Entry]
 Name=MateBook Fingerprint Setup
-Name[tr]=MateBook Parmak Izi Kurulumu
 Comment=SIL6250 fingerprint enrollment and verification tool
-Comment[tr]=SIL6250 parmak izi kayit ve dogrulama araci
 Exec=/usr/local/bin/matebook-fingerprint-gui
 Icon=fingerprint-gui
 Terminal=false

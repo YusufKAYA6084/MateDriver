@@ -3,7 +3,7 @@
 set -euo pipefail
 
 if [[ $EUID -ne 0 ]]; then
-  echo "Lutfen sudo ile calistir: sudo ./uninstall-fedora.sh" >&2
+  echo "Please run with sudo: sudo ./uninstall-fedora.sh" >&2
   exit 1
 fi
 
@@ -36,4 +36,4 @@ systemctl unmask fprintd.service 2>/dev/null || true
 systemctl daemon-reload
 udevadm control --reload
 
-echo "Huawei MateBook 14 2024 ozel suruculeri kaldirildi ve stok fprintd geri acildi."
+echo "Huawei MateBook 14 2024 custom drivers removed and stock fprintd restored."
