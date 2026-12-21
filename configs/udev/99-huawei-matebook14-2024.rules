@@ -1,0 +1,11 @@
+# Huawei MateBook 14 2024 (FLMH-XX) udev rules
+
+# Allow wheel group to adjust battery charge protection thresholds & Fn-Lock without sudo
+ACTION=="add|change", SUBSYSTEM=="power_supply", KERNEL=="BAT*", RUN+="/usr/bin/chgrp wheel /sys%p/charge_control_start_threshold /sys%p/charge_control_end_threshold", RUN+="/usr/bin/chmod 0664 /sys%p/charge_control_start_threshold /sys%p/charge_control_end_threshold"
+ACTION=="add|change", SUBSYSTEM=="platform", KERNEL=="huawei-wmi", RUN+="/usr/bin/chgrp wheel /sys%p/fn_lock_state", RUN+="/usr/bin/chmod 0664 /sys%p/fn_lock_state"
+
+# Keep Meteor Lake LPSS I2C-0 (GXTP7863 Touchpad) & I2C-1 (FTSC1000 Touchscreen) awake
+ACTION=="add|change", SUBSYSTEM=="pci", ATTR{vendor}=="0x8086", ATTR{device}=="0x7e78", ATTR{power/control}="on"
+ACTION=="add|change", SUBSYSTEM=="pci", ATTR{vendor}=="0x8086", ATTR{device}=="0x7e79", ATTR{power/control}="on"
+ACTION=="add|change", SUBSYSTEM=="i2c", KERNEL=="i2c-GXTP7863:00", ATTR{power/control}="on"
+ACTION=="add|change", SUBSYSTEM=="i2c", KERNEL=="i2c-FTSC1000:00", ATTR{power/control}="on"

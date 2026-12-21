@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Recover Intel Wi-Fi 6 AX201 CNVi (0000:00:14.3) if probe failed with -110 (CSR_RESET = 0x10)
+set -euo pipefail
+
+PCI_DEV="/sys/bus/pci/devices/0000:00:14.3"
+[[ -d "$PCI_DEV" ]] || exit 0
+[[ -e "$PCI_DEV/driver" ]] && exit 0
+
+echo "[matebook14] iwlwifi not bound to 0000:00:14.3, performing PCI FLR reset & reload..."
+modprobe -r iwlmvm iwlwifi 2>/dev/null || true
+[[ -w "$PCI_DEV/reset" ]] && echo 1 > "$PCI_DEV/reset" || true
+sleep 1
+modprobe iwlwifi

@@ -1,0 +1,12 @@
+[Unit]
+Description=Huawei MateBook 14 2024 Intel AX201 CNVi Wi-Fi Recovery (-110 / CSR_RESET)
+After=systemd-udev-settle.service
+Before=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/matebook14-ax201-recover
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

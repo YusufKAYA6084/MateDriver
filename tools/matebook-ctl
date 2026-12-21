@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""
+matebook-ctl — Hardware Controller CLI for Huawei MateBook 14 2024 (FLMH-XX)
+Interacts with:
+  - huawei_ftsc1000.ko (FTSC1000 / HUAWEI_THP_DRIVER touchscreen GPIO reset & LPSS I2C PM)
+  - sil6250.ko + sil6250d (Silead/Petaic ACPI\\SIL6250 power-button fingerprint reader)
+  - huawei_ntag0001.ko (Touchpad-embedded NXP NTAG I2C Plus @ 0x57)
+  - huawei_wmi (Battery charge thresholds & Fn-Lock)
+  - power-profiles-daemon / acpi_als
+"""
+
+import argparse
+import glob
+import subprocess
+import sys
+from pathlib import Path
+
+BATTERY_PRESETS = {
+    "home": (40, 70),
+    "office": (70, 90),
+    "travel": (95, 100),
+}
+
+URI_PREFIXES = [
+    ("", 0x00),
+    ("http://www.", 0x01),
+    ("https://www.", 0x02),
+    ("http://", 0x03),
+    ("https://", 0x04),
+]
+
+THP_SYSFS = Path("/sys/kernel/huawei_flmh")
+NTAG_SYSFS = Path("/sys/bus/i2c/devices/i2c-NTAG0001:00")
+
+
+def read_text(path: str | Path) -> str | None:
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return None
+
+
+def write_text(path: str | Path, val: str) -> bool:
+    try:
+        Path(path).write_text(f"{val}\n")
+        return True
+    except OSError as exc:
+        print(f"Hata ({path}): {exc}", file=sys.stderr)
+        return False
+
+
+def find_battery() -> Path | None:
+    for p in sorted(glob.glob("/sys/class/power_supply/BAT*")):
+        return Path(p)
+    return None
+
+
+def build_ndef_uri(url: str) -> bytes:
+    code = 0x00
+    body = url
+    for prefix, prefix_code in URI_PREFIXES[1:]:
+        if url.startswith(prefix):
+            code = prefix_code
+            body = url[len(prefix):]
+            break
+    payload = bytes([code]) + body.encode("utf-8")
+    ndef_rec = bytes([0xD1, 0x01, len(payload), 0x55]) + payload
+    tlv = bytes([0x03, len(ndef_rec)]) + ndef_rec + bytes([0xFE])
+    if len(tlv) < 128:
+        tlv += b"\x00" * (128 - len(tlv))
+    return tlv[:128]
+
+
+def cmd_status(_args) -> int:
+    vendor = read_text("/sys/class/dmi/id/sys_vendor") or "?"
+    product = read_text("/sys/class/dmi/id/product_name") or "?"
+    bios = read_text("/sys/class/dmi/id/bios_version") or "?"
+    print(f"Device       : {vendor} {product} (BIOS {bios})")
+
+    bat = find_battery()
+    if bat:
+        cap = read_text(bat / "capacity") or "?"
+        st = read_text(bat / "status") or "?"
+        s_thr = read_text(bat / "charge_control_start_threshold") or "n/a"
+        e_thr = read_text(bat / "charge_control_end_threshold") or "n/a"
+        print(f"Battery      : {cap}% ({st}) | Charge Limit: {s_thr}% - {e_thr}%")
+
+    fn_lock = read_text("/sys/devices/platform/huawei-wmi/fn_lock_state")
+    print(f"Huawei WMI   : {'loaded' if Path('/sys/devices/platform/huawei-wmi').exists() else 'missing'} | Fn-Lock: {fn_lock if fn_lock is not None else 'n/a'}")
+
+    try:
+        prof = subprocess.check_output(["powerprofilesctl", "get"], text=True, stderr=subprocess.DEVNULL).strip()
+    except Exception:
+        prof = "n/a"
+    print(f"Power Profile: {prof}")
+
+    inputs = read_text("/proc/bus/input/devices") or ""
+    thp_st = (read_text(THP_SYSFS / "status") or "").replace("\n", ", ")
+    print(f"Touchscreen  : FTSC1000={'OK' if 'FTSC1000' in inputs else 'MISSING'} | Bridge: {thp_st or 'not bound'}")
+    print(f"Touchpad     : GXTP7863={'OK' if 'GXTP786' in inputs else 'MISSING'}")
+
+    sil_ok = Path("/dev/sil6250").exists()
+    print(f"Fingerprint  : SIL6250 {'/dev/sil6250 ready' if sil_ok else 'driver not loaded'}")
+
+    uid = read_text(NTAG_SYSFS / "uid")
+    taps = read_text(NTAG_SYSFS / "field_events")
+    print(f"Touchpad NFC : {f'NTAG0001 UID={uid} (taps={taps})' if uid else 'driver not bound'}")
+
+    als = glob.glob("/sys/bus/iio/devices/iio:device*/in_illuminance_raw")
+    if als:
+        print(f"Ambient Light: {read_text(als[0])} raw (ACPI0008)")
+    return 0
+
+
+def cmd_battery(args) -> int:
+    bat = find_battery()
+    if not bat:
+        print("Batarya bulunamadi.", file=sys.stderr)
+        return 1
+    start, end = BATTERY_PRESETS[args.mode] if args.mode else (args.start, args.end)
+    if not (0 <= start < end <= 100):
+        print("Esik degerleri 0 <= baslangic < bitis <= 100 olmali.", file=sys.stderr)
+        return 1
+    sp, ep = bat / "charge_control_start_threshold", bat / "charge_control_end_threshold"
+    ok = (write_text(ep, str(end)) and write_text(sp, str(start))) or (write_text(sp, str(start)) and write_text(ep, str(end)))
+    if ok:
+        print(f"Pil sarj koruma siniri %{start} - %{end} olarak ayarlandi.")
+        return 0
+    return 1
+
+
+def cmd_fn_lock(args) -> int:
+    val = "1" if args.state == "on" else "0"
+    if write_text("/sys/devices/platform/huawei-wmi/fn_lock_state", val):
+        print(f"Fn-Lock: {args.state}")
+        return 0
+    return 1
+
+
+def cmd_reset_touch(_args) -> int:
+    rst = THP_SYSFS / "reset_touch"
+    if rst.exists():
+        if write_text(rst, "1"):
+            print("FTSC1000 donanimsal TPRS/BSEN reset ve I2C yeniden baglama tetiklendi.")
+            return 0
+        return 1
+    print("huawei_ftsc1000 kernel modulu yuklu degil, sysfs uzerinden i2c_hid_acpi deneniyor...", file=sys.stderr)
+    drv = Path("/sys/bus/i2c/drivers/i2c_hid_acpi")
+    write_text(drv / "unbind", "i2c-FTSC1000:00")
+    write_text(drv / "bind", "i2c-FTSC1000:00")
+    return 0
+
+
+def cmd_nfc_info(_args) -> int:
+    uid = read_text(NTAG_SYSFS / "uid")
+    cc = read_text(NTAG_SYSFS / "capability_container")
+    ev = read_text(NTAG_SYSFS / "field_events")
+    if not uid:
+        print("huawei_ntag0001 kernel surucusu bagli degil.", file=sys.stderr)
+        return 1
+    print(f"NFC Chip : NXP NTAG I2C Plus (i2c-NTAG0001:00)")
+    print(f"UID      : {uid}")
+    print(f"CC       : {cc}")
+    print(f"RF Taps  : {ev}")
+    return 0
+
+
+def cmd_nfc_write_url(args) -> int:
+    ndef_file = NTAG_SYSFS / "ndef_hex"
+    if not ndef_file.exists():
+        print(f"{ndef_file} bulunamadi (huawei_ntag0001 yuklu mu?).", file=sys.stderr)
+        return 1
+    payload_hex = build_ndef_uri(args.url).hex()
+    if write_text(ndef_file, payload_hex):
+        print(f"Touchpad NFC guncellendi! Telefon dokundurulunca acilacak URL: {args.url}")
+        return 0
+    return 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="matebook-ctl", description="Huawei MateBook 14 2024 Linux Hardware Controller")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("status", help="Show status of all MateBook 14 2024 drivers").set_defaults(func=cmd_status)
+
+    p_bat = sub.add_parser("battery-limit", help="Set battery charge thresholds")
+    p_bat.add_argument("--mode", choices=list(BATTERY_PRESETS.keys()))
+    p_bat.add_argument("start", nargs="?", type=int, help="Start charging threshold (%%)")
+    p_bat.add_argument("end", nargs="?", type=int, help="Stop charging threshold (%%)")
+    p_bat.set_defaults(func=cmd_battery)
+
+    p_fn = sub.add_parser("fn-lock", help="Toggle Fn-Lock")
+    p_fn.add_argument("state", choices=["on", "off"])
+    p_fn.set_defaults(func=cmd_fn_lock)
+
+    sub.add_parser("reset-touch", help="Trigger hardware GPIO reset & rebind on FTSC1000 touchscreen").set_defaults(func=cmd_reset_touch)
+    sub.add_parser("nfc-info", help="Show touchpad NFC (NTAG0001) UID and RF tap counter").set_defaults(func=cmd_nfc_info)
+
+    p_nfc = sub.add_parser("nfc-write-url", help="Write an NDEF URL onto the touchpad NFC chip")
+    p_nfc.add_argument("url")
+    p_nfc.set_defaults(func=cmd_nfc_write_url)
+
+    args = parser.parse_args()
+    if args.cmd == "battery-limit" and not args.mode and (args.start is None or args.end is None):
+        parser.error("battery-limit icin --mode veya <start> <end> gerekli")
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
